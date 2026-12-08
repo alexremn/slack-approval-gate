@@ -10,7 +10,7 @@ tags are not maintained.
 Do **not** open a public issue for security problems.
 
 Report privately via GitHub's [Security Advisories](https://github.com/alexremn/slack-approval-gate/security/advisories/new),
-or email **alexander.remniov@gmail.com**.
+or email **security@doneright.dev**.
 
 Please include:
 
