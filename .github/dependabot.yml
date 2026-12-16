@@ -3,8 +3,13 @@ updates:
   - package-ecosystem: npm
     directory: "/"
     groups:
+      security-minor-patch:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
       minor-patch:
         update-types: [minor, patch]
+    assignees: [alexremn]
     schedule: { interval: weekly }
     ignore:
       # TypeScript 7 ships only the native tsc binary with no JS compiler API;
@@ -22,6 +27,11 @@ updates:
   - package-ecosystem: github-actions
     directory: "/"
     groups:
+      security-minor-patch:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
       minor-patch:
         update-types: [minor, patch]
+    assignees: [alexremn]
     schedule: { interval: weekly }
