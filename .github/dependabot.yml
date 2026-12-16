@@ -2,6 +2,9 @@ version: 2
 updates:
   - package-ecosystem: npm
     directory: "/"
+    groups:
+      minor-patch:
+        update-types: [minor, patch]
     schedule: { interval: weekly }
     ignore:
       # TypeScript 7 ships only the native tsc binary with no JS compiler API;
@@ -18,4 +21,7 @@ updates:
         update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
+    groups:
+      minor-patch:
+        update-types: [minor, patch]
     schedule: { interval: weekly }
