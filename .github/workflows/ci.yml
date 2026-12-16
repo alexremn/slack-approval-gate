@@ -1,10 +1,15 @@
 name: CI
 
+# Pull requests only: main is not re-tested, and release.yml verifies every tag.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+# A new push to a pull request cancels the run it replaces.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
