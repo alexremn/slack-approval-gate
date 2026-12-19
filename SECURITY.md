@@ -18,7 +18,7 @@ Please include:
 - Steps to reproduce or a proof of concept.
 - Affected version / commit.
 
-You can expect an initial response within 7 days. Once confirmed, a fix and a
+You will get an answer as early as possible, within a week at the latest. Once confirmed, a fix and a
 patched release tag will follow, and you will be credited unless you prefer to
 stay anonymous.
 
