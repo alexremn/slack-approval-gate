@@ -192,4 +192,4 @@ Contributions welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md) for setup, the
 
 ## License
 
-[MIT](./LICENSE) © Alexander Remniov
+[MIT](./LICENSE) © Aleksandr Remniov

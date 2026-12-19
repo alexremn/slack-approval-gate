@@ -4,7 +4,7 @@
   "description": "Gate a GitHub Actions workflow on Slack approval (threaded or standalone).",
   "main": "dist/index.js",
   "license": "MIT",
-  "author": "Alexander Remniov",
+  "author": "Aleksandr Remniov",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/alexremn/slack-approval-gate.git"
