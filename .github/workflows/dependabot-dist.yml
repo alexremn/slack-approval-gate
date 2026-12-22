@@ -2,8 +2,9 @@ name: Rebuild dist for Dependabot
 
 # Dependabot bumps the lockfile but cannot rebuild the committed bundle, so
 # its PRs for bundled dependencies fail CI's dist check. This rebuilds dist/
-# and pushes it to the PR branch. The push is made with GITHUB_TOKEN, so CI on
-# the new commit waits for "Approve workflows to run" in the PR merge box.
+# and pushes it to the PR branch. The push is made with GITHUB_TOKEN, so the
+# pull_request runs it causes only wait for approval; CI is dispatched instead,
+# which GITHUB_TOKEN may do, so the rebuilt bundle is tested before a merge.
 
 on:
   pull_request:
@@ -63,6 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write # dispatch CI
     steps:
       - name: Checkout PR head
         uses: actions/checkout@v7
@@ -86,3 +88,9 @@ jobs:
           # Not forced: if Dependabot updated the branch meanwhile, this fails
           # and the run for the new head rebuilds instead.
           git push origin "HEAD:refs/heads/${HEAD_REF}"
+
+      - name: Run CI on the rebuilt commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: gh workflow run ci.yml --ref "$HEAD_REF"

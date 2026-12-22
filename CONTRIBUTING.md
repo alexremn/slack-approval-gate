@@ -9,6 +9,7 @@ npm ci
 npm test          # jest
 npm run typecheck # tsc --noEmit
 npm run build     # bundles src/ -> dist/ via ncc
+npm run test:e2e  # runs dist/ against a fake Slack; build first
 ```
 
 Requires Node.js `>=24` (see `engines` in `package.json`).
@@ -21,10 +22,11 @@ Requires Node.js `>=24` (see `engines` in `package.json`).
 4. **Rebuild `dist/`** if you touched anything under `src/`. The action runs the
    committed bundle (`dist/index.js`), so a stale `dist/` ships broken code.
    CI fails when `dist/` is out of sync with `src/`. Dependabot PRs get `dist/`
-   rebuilt by the *Rebuild dist for Dependabot* workflow; CI on that commit
-   waits for **Approve workflows to run** in the PR. Dependabot stops
+   rebuilt by the *Rebuild dist for Dependabot* workflow, which also starts CI
+   on that commit; the other runs shown as waiting for approval can be ignored.
+   Dependabot stops
    rebasing a PR that has that commit; comment `@dependabot recreate` if needed.
-5. Run `npm test` and `npm run typecheck` before pushing.
+5. Run `npm test`, `npm run typecheck` and `npm run test:e2e` before pushing.
 6. Open a PR using the template. Describe the change and link any issue.
 
 ## Commit messages
