@@ -181,13 +181,24 @@ export function loadConfig(): Config {
     }
   }
   // Run anyway (e.g. actors with no Slack mapping), but loudly: a titled
-  // annotation on the run, so nobody assumes the check is active.
-  if (preventSelfApproval && selfApprovalSlackIds.length === 0) {
-    const actor = process.env.GITHUB_TRIGGERING_ACTOR || process.env.GITHUB_ACTOR || "the triggering actor";
-    core.warning(
-      `prevent-self-approval is on but self-approval-slack-id is empty, so self-approval is NOT blocked: ${actor} can approve this run. Pass ${actor}'s Slack user id in self-approval-slack-id to enforce it.`,
-      { title: "Self-approval not prevented" },
-    );
+  // annotation on the run, so nobody assumes the check is fully active. An
+  // empty entry means one of the caller's lookups found no Slack id.
+  if (preventSelfApproval) {
+    const given = core.getInput("self-approval-slack-id").split(",").map(id => id.trim());
+    const actor = process.env.GITHUB_ACTOR || "the triggering actor";
+    const rerunBy = process.env.GITHUB_TRIGGERING_ACTOR || actor;
+    const people = rerunBy === actor ? actor : `${actor} or ${rerunBy}`;
+    if (selfApprovalSlackIds.length === 0) {
+      core.warning(
+        `prevent-self-approval is on but self-approval-slack-id is empty, so self-approval is NOT blocked: ${people} can approve this run. Pass their Slack user ids in self-approval-slack-id to enforce it.`,
+        { title: "Self-approval not prevented" },
+      );
+    } else if (given.includes("") || (rerunBy !== actor && given.length < 2)) {
+      core.warning(
+        `self-approval-slack-id is incomplete (only ${selfApprovalSlackIds.join(", ")}), so ${people} may still be able to approve this run. Pass the Slack user ids of both github.actor and github.triggering_actor.`,
+        { title: "Self-approval only partly prevented" },
+      );
+    }
   }
 
   return {

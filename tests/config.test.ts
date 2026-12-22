@@ -233,7 +233,7 @@ describe("loadConfig", () => {
     setInput("approvers", APPROVER_A);
     setInput("prevent-self-approval", "true");
     setInput("self-approval-slack-id", id);
-    process.env.GITHUB_ACTOR = "bob";
+    process.env.GITHUB_ACTOR = "alice";
     process.env.GITHUB_TRIGGERING_ACTOR = "alice";
     let c: ReturnType<typeof loadConfig> | undefined;
     const out = captureStdout(() => { c = loadConfig(); });
@@ -244,6 +244,7 @@ describe("loadConfig", () => {
   });
 
   it("does not warn when self-approval-slack-id is set", () => {
+    process.env.GITHUB_TRIGGERING_ACTOR = process.env.GITHUB_ACTOR = "alice";
     setInput("approvers", APPROVER_A);
     setInput("prevent-self-approval", "true");
     setInput("self-approval-slack-id", APPROVER_B);
@@ -285,5 +286,22 @@ describe("loadConfig", () => {
     expect(loadConfig().selfApprovalSlackIds).toEqual([APPROVER_A, APPROVER_B]);
     setInput("minimum-approval-count", "2");
     expect(() => loadConfig()).toThrow(/unreachable.*leaving 1 eligible/);
+  });
+
+  it.each([
+    ["one lookup came back empty", `${APPROVER_A},`, "alice", true],
+    ["someone else re-ran it and only one id is given", APPROVER_A, "bob", true],
+    ["someone else re-ran it and both ids are given", `${APPROVER_A},${APPROVER_B}`, "bob", false],
+    ["both actors map to one Slack user", `${APPROVER_A},${APPROVER_A}`, "bob", false],
+    ["one person started it and one id is given", APPROVER_A, "alice", false],
+  ])("partly prevented self-approval warning: %s", (_case, ids, rerunBy, warns) => {
+    setInput("approvers", `${APPROVER_A},${APPROVER_B},${APPROVER_C}`);
+    setInput("prevent-self-approval", "true");
+    setInput("self-approval-slack-id", ids);
+    process.env.GITHUB_ACTOR = "alice";
+    process.env.GITHUB_TRIGGERING_ACTOR = rerunBy;
+    const out = captureStdout(() => loadConfig());
+    expect(out.includes("title=Self-approval only partly prevented")).toBe(warns);
+    expect(out).not.toContain("Self-approval not prevented");
   });
 });
