@@ -1,4 +1,5 @@
 import {
+  baseMessageBlocks,
   hasPayload,
   readGithubContext,
   defaultMainPayload,
@@ -38,6 +39,7 @@ describe("readGithubContext", () => {
     process.env.GITHUB_REF_NAME = "feature/x";
     process.env.GITHUB_SHA = "deadbeef";
     delete process.env.GITHUB_ACTOR;
+    delete process.env.GITHUB_TRIGGERING_ACTOR;
     const ctx = readGithubContext();
     expect(ctx.serverUrl).toBe("https://github.com");
     expect(ctx.repo).toBe("owner/repo");
@@ -59,6 +61,7 @@ describe("defaultMainPayload", () => {
     workflow: "ci",
     runnerOs: "Linux",
     actor: "alice",
+    triggeringActor: "alice",
     refName: "main",
     sha: "abcdef1234567890",
   };
@@ -96,6 +99,12 @@ describe("defaultMainPayload", () => {
         f.text.includes("<https://github.com/owner/repo/commit/abcdef1234567890|abcdef1>"),
       ),
     ).toBe(true);
+  });
+
+  it("names both people when someone else re-ran the workflow", () => {
+    const text = JSON.stringify(defaultMainPayload({ ...baseCtx, triggeringActor: "bob" }).blocks);
+    expect(text).toContain("<https://github.com/alice|alice>, re-run by <https://github.com/bob|bob>");
+    expect(JSON.stringify(defaultMainPayload(baseCtx).blocks)).not.toContain("re-run by");
   });
 
   it("adds attempt suffix when runAttempt > 1", () => {
@@ -153,6 +162,7 @@ describe("renderApprovalReply", () => {
       minimumCount: 2,
       remaining: ["u1", "u2"],
       approved: [],
+      rejected: [],
       approveActionId: "approve-id",
       rejectActionId: "reject-id",
     });
@@ -169,17 +179,44 @@ describe("renderApprovalReply", () => {
     expect(actions.elements[1].action_id).toBe("slack-approval-reject");
   });
 
-  it("shows current approvers and decremented still-needed", () => {
+  it("shows current approvers, rejecters and decremented still-needed", () => {
     const blocks = renderApprovalReply({
       minimumCount: 2,
       remaining: ["u2"],
       approved: ["u1"],
+      rejected: ["u3"],
       approveActionId: "a",
       rejectActionId: "r",
     });
     const text = (blocks[0] as any).text.text;
     expect(text).toContain("Still needed:* 1");
     expect(text).toContain("Approved by:* <@u1>");
+    expect(text).toContain("Rejected by:* <@u3>");
+  });
+});
+
+describe("baseMessageBlocks", () => {
+  it("uses the payload's own blocks as they are", () => {
+    const blocks = [{ type: "divider" }];
+    expect(baseMessageBlocks({ text: "fallback", blocks })).toEqual(blocks);
+  });
+  it("turns a text-only payload into a block, because Slack hides text next to blocks", () => {
+    expect(baseMessageBlocks({ text: "Deploy?" })).toEqual([
+      { type: "section", text: { type: "mrkdwn", text: "Deploy?" } },
+    ]);
+  });
+  it("splits text beyond Slack's 3000-character section limit without losing any", () => {
+    const text = `${"a".repeat(3000)}\n${"b".repeat(100)}`;
+    const texts = baseMessageBlocks({ text }).map((b: any) => b.text.text);
+    expect(texts.map(t => t.length)).toEqual([3000, 101]);
+    expect(texts.join("")).toBe(text);
+  });
+  it("leaves out blank sections, which Slack refuses", () => {
+    expect(baseMessageBlocks({ text: " " })).toEqual([]);
+    expect(baseMessageBlocks({ text: `${"a".repeat(3000)}\n` })).toHaveLength(1);
+  });
+  it("adds nothing for an empty payload", () => {
+    expect(baseMessageBlocks({})).toEqual([]);
   });
 });
 
@@ -239,9 +276,9 @@ describe("renderFinalStatus", () => {
     expect((blocks[0] as any).text.text).toContain("Approved");
     expect((blocks[0] as any).text.text).toContain("<@u1>");
   });
-  it("renders rejected with rejectedBy", () => {
-    const blocks = renderFinalStatus("rejected", [], "u9");
-    expect((blocks[0] as any).text.text).toContain("Rejected by <@u9>");
+  it("renders rejected with everyone who rejected", () => {
+    const blocks = renderFinalStatus("rejected", [], ["u8", "u9"]);
+    expect((blocks[0] as any).text.text).toContain("Rejected by <@u8>, <@u9>");
   });
   it("renders canceled", () => {
     expect((renderFinalStatus("canceled", [])[0] as any).text.text).toContain("Canceled");

@@ -1,6 +1,7 @@
 import { registerHandlers, type HandlersDeps } from "../src/handlers";
 import { ApprovalState } from "../src/approval-state";
 import { SlackClient } from "../src/slack-client";
+import { WebAPIPlatformError } from "@slack/web-api";
 
 type ActionFn = (args: any) => Promise<void>;
 
@@ -41,7 +42,7 @@ function makeDeps(over: Partial<HandlersDeps> = {}): { app: ReturnType<typeof ma
     app: app as any,
     slack,
     state,
-    approvalMessageTs: "2.0",
+    messageTs: () => Promise.resolve("2.0"),
     approveActionId: "approve-id",
     rejectActionId: "reject-id",
     successPayload: {},
@@ -65,7 +66,7 @@ describe("registerHandlers", () => {
     registerHandlers(deps);
     await app.actions["slack-approval-approve"](makeBoltArgs("intruder", "approve-id"));
     expect((deps.slack as jest.Mocked<SlackClient>).postEphemeral).toHaveBeenCalledWith(
-      "intruder", expect.stringMatching(/not authorized/i), "2.0",
+      "intruder", expect.stringMatching(/not authorized/i), undefined,
     );
     expect((deps.slack as jest.Mocked<SlackClient>).updateApprovalReply).not.toHaveBeenCalled();
     expect(deps.onTerminal).not.toHaveBeenCalled();
@@ -79,7 +80,7 @@ describe("registerHandlers", () => {
     (deps.slack as jest.Mocked<SlackClient>).postEphemeral.mockClear();
     await app.actions["slack-approval-approve"](makeBoltArgs("u1", "approve-id"));
     expect((deps.slack as jest.Mocked<SlackClient>).postEphemeral).toHaveBeenCalledWith(
-      "u1", expect.stringMatching(/already approved/i), "2.0",
+      "u1", expect.stringMatching(/already approved/i), undefined,
     );
     expect((deps.slack as jest.Mocked<SlackClient>).updateApprovalReply).not.toHaveBeenCalled();
     expect(deps.onTerminal).not.toHaveBeenCalled();
@@ -137,7 +138,7 @@ describe("registerHandlers", () => {
     expect((deps.slack as jest.Mocked<SlackClient>).postEphemeral).toHaveBeenCalledWith(
       "intruder",
       expect.stringMatching(/not authorized/i),
-      "2.0",
+      undefined,
     );
     expect(onTerminal).not.toHaveBeenCalled();
   });
@@ -165,14 +166,14 @@ describe("registerHandlers", () => {
     const { app, deps, onTerminal } = makeDeps({
       state: new ApprovalState(["u1"], 1),
       preventSelfApproval: true,
-      selfApprovalSlackId: "u1",
+      selfApprovalSlackIds: ["u1"],
     });
     registerHandlers(deps);
     await app.actions["slack-approval-approve"](makeBoltArgs("u1", "approve-id"));
     expect((deps.slack as jest.Mocked<SlackClient>).postEphemeral).toHaveBeenCalledWith(
       "u1",
       expect.stringMatching(/self-approval is disabled/i),
-      "2.0",
+      undefined,
     );
     expect(onTerminal).not.toHaveBeenCalled();
   });
@@ -327,10 +328,10 @@ describe("registerHandlers", () => {
     const { app, deps, onTerminal } = makeDeps({
       state: new ApprovalState(["u1"], 1),
       preventSelfApproval: true,
-      selfApprovalSlackId: "u1",
+      selfApprovalSlackIds: ["u1"],
     });
     registerHandlers(deps);
-    deps.state.close();
+    deps.state.close("canceled");
     await app.actions["slack-approval-approve"](makeBoltArgs("u1", "approve-id"));
     await app.actions["slack-approval-reject"](makeBoltArgs("u1", "reject-id"));
     expect((deps.slack as jest.Mocked<SlackClient>).postEphemeral).not.toHaveBeenCalled();
@@ -395,7 +396,7 @@ describe("registerHandlers", () => {
   it("misrouted click is still reported after this gate has finished", async () => {
     const { app, deps } = makeDeps();
     registerHandlers(deps);
-    deps.state.close();
+    deps.state.close("canceled");
     await app.actions["slack-approval-approve"]({
       ...makeBoltArgs("u1", "other-gate-id"),
       body: { user: { id: "u1" }, channel: { id: "C2" }, message: { ts: "5.0" } },
@@ -425,7 +426,7 @@ describe("registerHandlers", () => {
     await app.actions["slack-approval-reject"](makeBoltArgs("u1", "reject-id"));
     await app.actions["slack-approval-reject"](makeBoltArgs("u1", "reject-id"));
     expect((deps.slack as jest.Mocked<SlackClient>).postEphemeral).toHaveBeenCalledWith(
-      "u1", expect.stringMatching(/already rejected/i), "2.0",
+      "u1", expect.stringMatching(/already rejected/i), undefined,
     );
     expect(deps.state.getRejecters()).toEqual(["u1"]);
     expect(onTerminal).not.toHaveBeenCalled();
@@ -494,5 +495,62 @@ describe("registerHandlers", () => {
     expect((deps.slack as jest.Mocked<SlackClient>).postEphemeral).not.toHaveBeenCalled();
     expect(deps.state.getApprovers()).toEqual([]);
     expect(onTerminal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["not authorized", "intruder", {}],
+    ["self-approval is disabled", "u1", { preventSelfApproval: true, selfApprovalSlackIds: ["u1"] }],
+  ])("'%s' notice goes to the thread the button is in", async (text, user, over) => {
+    const { app, deps } = makeDeps(over);
+    registerHandlers(deps);
+    await app.actions["slack-approval-approve"]({
+      ...makeBoltArgs(user, "approve-id"),
+      body: { user: { id: user }, message: { ts: "2.0", thread_ts: "1.0" } },
+    });
+    expect((deps.slack as jest.Mocked<SlackClient>).postEphemeral).toHaveBeenCalledWith(
+      user, expect.stringMatching(new RegExp(text, "i")), "1.0",
+    );
+  });
+
+  it("a user barred from self-approval is not listed as an eligible approver", async () => {
+    const { app, deps } = makeDeps({
+      state: new ApprovalState(["u1", "u2", "u3"], 2),
+      preventSelfApproval: true,
+      selfApprovalSlackIds: ["u3"],
+    });
+    registerHandlers(deps);
+    await app.actions["slack-approval-approve"](makeBoltArgs("u1", "approve-id"));
+    const upd = (deps.slack as jest.Mocked<SlackClient>).updateApprovalReply;
+    expect(JSON.stringify(upd.mock.calls[0][1])).toContain("Eligible approvers:* <@u2>\\n");
+  });
+
+  it.each([
+    ["slack-approval-approve", "approve-id", "successPayload", "Approved"],
+    ["slack-approval-reject", "reject-id", "failPayload", "Rejected"],
+  ])("%s: a custom payload Slack refuses falls back to the default status", async (actionId, value, key, status) => {
+    const { app, deps, onTerminal } = makeDeps({
+      state: new ApprovalState(["u1"], 1),
+      [key]: { blocks: [{ type: "section", text: { type: "mrkdwn", text: "" } }] },
+    });
+    const upd = (deps.slack as jest.Mocked<SlackClient>).updateApprovalReply;
+    upd.mockRejectedValueOnce(new WebAPIPlatformError({ ok: false, error: "invalid_blocks" } as any));
+    registerHandlers(deps);
+    await app.actions[actionId](makeBoltArgs("u1", value));
+    expect(upd).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(upd.mock.calls[1][1])).toContain(status);
+    expect(onTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["slack-approval-approve", "approve-id", "getApprovers"],
+    ["slack-approval-reject", "reject-id", "getRejecters"],
+  ] as const)("%s: a click whose ack fails still counts", async (actionId, value, voters) => {
+    const { app, deps } = makeDeps();
+    registerHandlers(deps);
+    const args = makeBoltArgs("u1", value);
+    args.ack.mockRejectedValueOnce(new Error("socket closed"));
+    await app.actions[actionId](args);
+    expect(deps.state[voters]()).toEqual(["u1"]);
+    expect(args.logger.error).toHaveBeenCalled();
   });
 });

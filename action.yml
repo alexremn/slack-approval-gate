@@ -62,7 +62,10 @@ inputs:
     required: false
     default: "false"
   self-approval-slack-id:
-    description: Slack user id of the GitHub actor (for prevent-self-approval check).
+    description: |
+      Comma-separated Slack user ids barred from approving (for the
+      prevent-self-approval check). Pass the ids of both `github.actor` and
+      `github.triggering_actor`: they differ when someone else re-runs the workflow.
     required: false
     default: ""
 
@@ -74,7 +77,7 @@ outputs:
       Timestamp of the message that carries the buttons and gets updated.
       Equals main-message-ts in standalone mode; the thread reply ts in threaded mode.
   result:
-    description: One of approved, rejected, canceled, timed-out.
+    description: One of approved, rejected, canceled, timed-out. Also canceled when the gate could not run.
   approvers-json:
     description: JSON array of Slack user IDs who approved.
   approvals-json:

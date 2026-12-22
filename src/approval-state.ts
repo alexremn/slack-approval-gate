@@ -1,3 +1,5 @@
+import type { Outcome } from "./payloads";
+
 export type ApproveResult =
   | "approved"
   | "remaining"
@@ -26,7 +28,7 @@ export class ApprovalState {
   private mutex: Promise<unknown> = Promise.resolve();
   // Set once by whichever event decides the outcome first (approve/reject
   // threshold, timeout, cancel) so exactly one terminal path ever runs.
-  private closed = false;
+  private decided: Outcome | undefined;
 
   constructor(
     eligible: string[],
@@ -48,41 +50,46 @@ export class ApprovalState {
 
   async tryApprove(userId: string): Promise<ApproveResult> {
     return this.serialize<ApproveResult>(() => {
-      if (this.closed) return "closed";
+      if (this.isClosed()) return "closed";
       if (this.approvals.some(a => a.user === userId)) return "already-approved";
       if (!this.eligible.has(userId)) return "not-authorized";
       // A user's latest vote counts: approving withdraws an earlier rejection.
       this.rejections = this.rejections.filter(r => r.user !== userId);
       this.approvals.push({ user: userId, ts: Date.now() });
       if (this.approvals.length < this.minimum) return "remaining";
-      this.closed = true;
+      this.decided = "approved";
       return "approved";
     });
   }
 
   async tryReject(userId: string): Promise<RejectResult> {
     return this.serialize<RejectResult>(() => {
-      if (this.closed) return "closed";
+      if (this.isClosed()) return "closed";
       if (this.rejections.some(r => r.user === userId)) return "already-rejected";
       if (!this.eligible.has(userId)) return "not-authorized";
       // A user's latest vote counts: rejecting withdraws an earlier approval.
       this.approvals = this.approvals.filter(a => a.user !== userId);
       this.rejections.push({ user: userId, ts: Date.now() });
       if (this.rejections.length < this.minimumRejects) return "remaining";
-      this.closed = true;
+      this.decided = "rejected";
       return "rejected";
     });
   }
 
   /** Claims the outcome for a non-vote ending (timeout, cancel). False if already decided. */
-  close(): boolean {
-    if (this.closed) return false;
-    this.closed = true;
+  close(outcome: "canceled" | "timed-out"): boolean {
+    if (this.isClosed()) return false;
+    this.decided = outcome;
     return true;
   }
 
   isClosed(): boolean {
-    return this.closed;
+    return this.decided !== undefined;
+  }
+
+  /** The decided outcome; undefined while the gate is open. */
+  get outcome(): Outcome | undefined {
+    return this.decided;
   }
 
   private async serialize<T>(fn: () => T): Promise<T> {

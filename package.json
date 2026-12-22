@@ -25,6 +25,7 @@
   "scripts": {
     "build": "ncc build src/index.ts -o dist --minify",
     "test": "jest",
+    "test:e2e": "node --test tests/e2e/gate.test.js",
     "typecheck": "tsc --noEmit"
   },
   "engines": {

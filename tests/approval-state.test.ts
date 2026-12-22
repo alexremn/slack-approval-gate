@@ -140,8 +140,8 @@ describe("ApprovalState", () => {
 
   it("close() claims the outcome exactly once and blocks later votes", async () => {
     const s = new ApprovalState(["u1"], 1);
-    expect(s.close()).toBe(true);
-    expect(s.close()).toBe(false);
+    expect(s.close("canceled")).toBe(true);
+    expect(s.close("timed-out")).toBe(false);
     await expect(s.tryApprove("u1")).resolves.toBe("closed");
     expect(s.getApprovers()).toEqual([]);
   });
@@ -175,6 +175,6 @@ describe("ApprovalState", () => {
   it("close() fails once a vote has decided the outcome", async () => {
     const s = new ApprovalState(["u1"], 1);
     await s.tryApprove("u1");
-    expect(s.close()).toBe(false);
+    expect(s.close("timed-out")).toBe(false);
   });
 });
