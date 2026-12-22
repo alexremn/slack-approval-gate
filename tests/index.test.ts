@@ -9,12 +9,14 @@ type Handler = (args: unknown) => Promise<void>;
 interface MockApp {
   opts: Record<string, unknown>;
   handlers: Record<string, Handler>;
+  init: jest.Mock;
   start: jest.Mock;
   stop: jest.Mock;
 }
 
 const mockApps: MockApp[] = [];
 const mockWebClientArgs: unknown[][] = [];
+let mockInitError: Error | undefined;
 let mockStartError: Error | undefined;
 let mockStartHangs = false;
 const mockChat = {
@@ -37,6 +39,7 @@ jest.mock("@actions/core", () => ({
   ...mockCore,
 }));
 jest.mock("@slack/web-api", () => ({
+  ...jest.requireActual("@slack/web-api"),
   WebClient: jest.fn().mockImplementation((...args: unknown[]) => {
     mockWebClientArgs.push(args);
     return { chat: mockChat };
@@ -52,6 +55,7 @@ jest.mock("@slack/bolt", () => ({
       action: (id: string, fn: Handler) => {
         handlers[id] = fn;
       },
+      init: jest.fn(() => (mockInitError ? Promise.reject(mockInitError) : Promise.resolve())),
       start: jest.fn(() => {
         if (mockStartHangs) return new Promise<void>(() => {});
         return mockStartError ? Promise.reject(mockStartError) : Promise.resolve();
@@ -70,7 +74,7 @@ const U2 = "U02ABCDEF34";
 const originalEnv = process.env;
 let exitSpy: jest.SpyInstance;
 let onSpy: jest.SpyInstance;
-let signalHandlers: Record<string, () => Promise<void>>;
+let signalHandlers: Record<string, (arg?: unknown) => Promise<void>>;
 
 function setEnv(inputs: Record<string, string>): void {
   process.env = {
@@ -146,6 +150,7 @@ beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] });
   mockApps.length = 0;
   mockWebClientArgs.length = 0;
+  mockInitError = undefined;
   mockStartError = undefined;
   mockStartHangs = false;
   mockChat.postMessage.mockResolvedValue({ ts: "1.0" });
@@ -154,7 +159,7 @@ beforeEach(() => {
   signalHandlers = {};
   const realOn = process.on.bind(process);
   onSpy = jest.spyOn(process, "on").mockImplementation(((event: string, fn: () => Promise<void>) => {
-    if (event.startsWith("SIG")) {
+    if (event.startsWith("SIG") || event === "uncaughtException") {
       signalHandlers[event] = fn;
       return process;
     }
@@ -181,6 +186,7 @@ describe("entrypoint", () => {
     expect(msg.blocks[0].type).toBe("header");
     expect(msg.blocks.some((b: { type: string }) => b.type === "actions")).toBe(true);
     expect(outputs()).toMatchObject({ "main-message-ts": "1.0", "approval-message-ts": "1.0" });
+    expect(app.opts.clientOptions).toEqual({ timeout: expect.any(Number) });
     expect(app.opts).toMatchObject({ token: "xoxb-test", appToken: "xapp-test", socketMode: true });
     expect(mockWebClientArgs).toEqual([
       ["xoxb-test", expect.objectContaining({ timeout: expect.any(Number), retryConfig: expect.any(Object) })],
@@ -341,6 +347,140 @@ describe("entrypoint", () => {
     expect(outputs().result).toBe("timed-out");
     expect(JSON.parse(outputs()["approvers-json"])).toEqual([U1]);
     expect(mockChat.update.mock.calls.at(-1)[0].text).toBe(`Expired; approved so far: <@${U1}>`);
+  });
+
+  it("a text-only base-message-payload stays visible above the buttons and after the decision", async () => {
+    const app = await startGate({ "base-message-payload": '{"text":"Deploy v2?"}' });
+    const msg = mockChat.postMessage.mock.calls[0][0];
+    expect(msg.text).toBe("Deploy v2?");
+    expect(msg.blocks[0].text.text).toBe("Deploy v2?");
+    await click(app, "slack-approval-approve", U1, buttonValues(msg).approve);
+    expect(lastUpdateText()).toContain("Deploy v2?");
+  });
+
+  it("blocks without text still post with a notification fallback", async () => {
+    await startGate({ "base-message-payload": '{"blocks":[{"type":"divider"}]}' });
+    expect(mockChat.postMessage.mock.calls[0][0].text).toBe("Approval request");
+  });
+
+  it("a click that arrives while the message is still being posted counts", async () => {
+    let deliver!: () => void;
+    mockChat.postMessage.mockImplementationOnce(
+      () => new Promise(r => { deliver = () => r({ ts: "9.0" }); }),
+    );
+    setEnv({ approvers: `${U1},${U2}` });
+    loadEntrypoint();
+    await until(() => mockChat.postMessage.mock.calls.length > 0);
+    const pending = click(mockApps[0], "slack-approval-approve", U1,
+      buttonValues(mockChat.postMessage.mock.calls[0][0]).approve);
+    deliver();
+    await pending;
+    expect(exitSpy).toHaveBeenCalledWith(0);
+    expect(mockChat.update.mock.calls.at(-1)[0].ts).toBe("9.0");
+  });
+
+  it("cancel while the message is being posted still removes its buttons", async () => {
+    let deliver!: () => void;
+    mockChat.postMessage.mockImplementationOnce(
+      () => new Promise(r => { deliver = () => r({ ts: "9.0" }); }),
+    );
+    setEnv({ approvers: `${U1},${U2}` });
+    loadEntrypoint();
+    await until(() => mockChat.postMessage.mock.calls.length > 0);
+    const pending = signalHandlers.SIGINT();
+    deliver();
+    await pending;
+    expect(outputs().result).toBe("canceled");
+    expect(mockChat.update.mock.calls.at(-1)[0].ts).toBe("9.0");
+    expect(lastUpdateText()).toContain("Canceled");
+  });
+
+  it("cancel while connecting exits without posting", async () => {
+    mockStartHangs = true;
+    setEnv({ approvers: `${U1},${U2}` });
+    loadEntrypoint();
+    await until(() => mockApps.length > 0 && mockApps[0].start.mock.calls.length > 0);
+    await signalHandlers.SIGINT();
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(outputs().result).toBe("canceled");
+    expect(mockChat.postMessage).not.toHaveBeenCalled();
+  });
+
+  it("cancel with Slack stalled still writes the result before the runner's 10 s kill", async () => {
+    await startGate();
+    mockChat.update.mockReturnValue(new Promise(() => {}));
+    void signalHandlers.SIGINT();
+    await jest.advanceTimersByTimeAsync(7_000);
+    await until(() => exitSpy.mock.calls.length > 0);
+    expect(outputs().result).toBe("canceled");
+    expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it("cancel during a decided gate's stalled final update still writes its outcome", async () => {
+    const app = await startGate();
+    mockChat.update.mockReturnValue(new Promise(() => {}));
+    const { reject } = buttonValues(mockChat.postMessage.mock.calls[0][0]);
+    void click(app, "slack-approval-reject", U1, reject);
+    await until(() => mockChat.update.mock.calls.length === 1);
+    void signalHandlers.SIGINT();
+    await jest.advanceTimersByTimeAsync(7_000);
+    await until(() => exitSpy.mock.calls.length > 0);
+    expect(outputs().result).toBe("rejected");
+    expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it.each([
+    ["approval", 0, "approved"],
+    ["cancel", 1, "canceled"],
+  ])("a post that fails after an %s keeps that outcome", async (what, code, result) => {
+    let fail!: () => void;
+    mockChat.postMessage.mockImplementationOnce(
+      () => new Promise((_, r) => { fail = () => r(new Error("response lost")); }),
+    );
+    setEnv({ approvers: `${U1},${U2}` });
+    loadEntrypoint();
+    await until(() => mockChat.postMessage.mock.calls.length > 0);
+    const { approve } = buttonValues(mockChat.postMessage.mock.calls[0][0]);
+    const pending = what === "cancel"
+      ? signalHandlers.SIGINT()
+      : click(mockApps[0], "slack-approval-approve", U1, approve);
+    await new Promise(r => setImmediate(r));
+    fail();
+    await pending;
+    await new Promise(r => setImmediate(r));
+    expect(exitSpy.mock.calls).toEqual([[code]]);
+    expect(outputs().result).toBe(result);
+    expect(mockCore.setFailed).not.toHaveBeenCalled();
+  });
+
+  it("an invalid bot token fails the step before connecting or posting", async () => {
+    mockInitError = new Error("invalid_auth");
+    setEnv({ approvers: `${U1},${U2}` });
+    loadEntrypoint();
+    await until(() => exitSpy.mock.calls.length > 0);
+    expect(mockCore.setFailed).toHaveBeenCalledWith("invalid_auth");
+    expect(outputs().result).toBe("canceled");
+    expect(mockApps[0].start).not.toHaveBeenCalled();
+    expect(mockChat.postMessage).not.toHaveBeenCalled();
+  });
+
+  it("a lost Slack connection that cannot be restored cancels the gate", async () => {
+    await startGate();
+    await signalHandlers.uncaughtException(new Error("invalid_auth"));
+    expect(mockCore.error).toHaveBeenCalledWith(expect.stringContaining("invalid_auth"));
+    expect(outputs().result).toBe("canceled");
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(lastUpdateText()).toContain("Canceled");
+  });
+
+  it("a refused post fails the step as canceled", async () => {
+    mockChat.postMessage.mockRejectedValue(new Error("not_in_channel"));
+    setEnv({ approvers: `${U1},${U2}` });
+    loadEntrypoint();
+    await until(() => exitSpy.mock.calls.length > 0);
+    expect(mockCore.setFailed).toHaveBeenCalledWith("not_in_channel");
+    expect(outputs().result).toBe("canceled");
+    expect(exitSpy).toHaveBeenCalledWith(1);
   });
 
   it("invalid config: fails the step without touching Slack", async () => {

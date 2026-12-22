@@ -1,4 +1,5 @@
 import * as core from "@actions/core";
+import { hasPayload } from "./payloads";
 
 export interface Config {
   channelId: string;
@@ -8,7 +9,7 @@ export interface Config {
   minimumApprovalCount: number;
   minimumRejectCount: number;
   preventSelfApproval: boolean;
-  selfApprovalSlackId: string;
+  selfApprovalSlackIds: string[];
   successMessagePayload: Record<string, unknown>;
   failMessagePayload: Record<string, unknown>;
   timeoutMs: number;
@@ -30,10 +31,14 @@ function parseJsonInput(name: string): Record<string, unknown> {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`Input ${name} must be a JSON object`);
   }
-  return parsed as Record<string, unknown>;
+  const payload = parsed as Record<string, unknown>;
+  if (Object.keys(payload).length > 0 && !hasPayload(payload)) {
+    core.warning(`Input ${name} is ignored: it has neither a non-empty "text" nor "blocks"`);
+  }
+  return payload;
 }
 
-function normalizeApprovers(raw: string): string[] {
+function normalizeIds(raw: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const part of raw.split(",")) {
@@ -74,7 +79,7 @@ const BOT_TOKEN_RE = /^xoxb-/;
 
 export function loadConfig(): Config {
   const channelIdInput = core.getInput("channel-id").trim();
-  const channelId = channelIdInput || process.env.SLACK_CHANNEL_ID || "";
+  const channelId = channelIdInput || process.env.SLACK_CHANNEL_ID?.trim() || "";
   if (!channelId) {
     throw new Error("channel-id input or SLACK_CHANNEL_ID env required");
   }
@@ -84,9 +89,9 @@ export function loadConfig(): Config {
     );
   }
 
-  const slackBotToken = process.env.SLACK_BOT_TOKEN || "";
-  const slackAppToken = process.env.SLACK_APP_TOKEN || "";
-  const slackSigningSecret = process.env.SLACK_SIGNING_SECRET || "";
+  const slackBotToken = process.env.SLACK_BOT_TOKEN?.trim() || "";
+  const slackAppToken = process.env.SLACK_APP_TOKEN?.trim() || "";
+  const slackSigningSecret = process.env.SLACK_SIGNING_SECRET?.trim() || "";
   if (!slackBotToken) throw new Error("SLACK_BOT_TOKEN env required");
   if (!slackAppToken) throw new Error("SLACK_APP_TOKEN env required");
   if (!BOT_TOKEN_RE.test(slackBotToken)) {
@@ -109,7 +114,7 @@ export function loadConfig(): Config {
     );
   }
 
-  const approvers = normalizeApprovers(
+  const approvers = normalizeIds(
     core.getInput("approvers", { required: true }),
   );
   if (approvers.length === 0) {
@@ -161,25 +166,24 @@ export function loadConfig(): Config {
     core.getInput("prevent-self-approval"),
     false,
   );
-  const selfApprovalSlackId = core.getInput("self-approval-slack-id").trim();
-  if (preventSelfApproval && selfApprovalSlackId && !SLACK_USER_ID_RE.test(selfApprovalSlackId)) {
-    throw new Error(
-      `self-approval-slack-id "${selfApprovalSlackId}" is not a valid Slack user id`,
-    );
-  }
-  if (
-    preventSelfApproval &&
-    approvers.includes(selfApprovalSlackId) &&
-    minimumApprovalCount > approvers.length - 1
-  ) {
-    throw new Error(
-      `minimum-approval-count (${minimumApprovalCount}) is unreachable: self-approval by ${selfApprovalSlackId} is blocked, leaving ${approvers.length - 1} eligible approver(s)`,
-    );
+  const selfApprovalSlackIds = normalizeIds(core.getInput("self-approval-slack-id"));
+  if (preventSelfApproval) {
+    for (const id of selfApprovalSlackIds) {
+      if (!SLACK_USER_ID_RE.test(id)) {
+        throw new Error(`self-approval-slack-id "${id}" is not a valid Slack user id`);
+      }
+    }
+    const eligible = approvers.filter(id => !selfApprovalSlackIds.includes(id)).length;
+    if (minimumApprovalCount > eligible) {
+      throw new Error(
+        `minimum-approval-count (${minimumApprovalCount}) is unreachable: self-approval by ${selfApprovalSlackIds.join(", ")} is blocked, leaving ${eligible} eligible approver(s)`,
+      );
+    }
   }
   // Run anyway (e.g. actors with no Slack mapping), but loudly: a titled
   // annotation on the run, so nobody assumes the check is active.
-  if (preventSelfApproval && !selfApprovalSlackId) {
-    const actor = process.env.GITHUB_ACTOR || "the triggering actor";
+  if (preventSelfApproval && selfApprovalSlackIds.length === 0) {
+    const actor = process.env.GITHUB_TRIGGERING_ACTOR || process.env.GITHUB_ACTOR || "the triggering actor";
     core.warning(
       `prevent-self-approval is on but self-approval-slack-id is empty, so self-approval is NOT blocked: ${actor} can approve this run. Pass ${actor}'s Slack user id in self-approval-slack-id to enforce it.`,
       { title: "Self-approval not prevented" },
@@ -194,7 +198,7 @@ export function loadConfig(): Config {
     minimumApprovalCount,
     minimumRejectCount,
     preventSelfApproval,
-    selfApprovalSlackId,
+    selfApprovalSlackIds,
     successMessagePayload,
     failMessagePayload,
     timeoutMs: timeoutMinutes * 60_000,

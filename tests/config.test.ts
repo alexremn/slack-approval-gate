@@ -181,7 +181,7 @@ describe("loadConfig", () => {
     setInput("self-approval-slack-id", APPROVER_B);
     const c = loadConfig();
     expect(c.preventSelfApproval).toBe(true);
-    expect(c.selfApprovalSlackId).toBe(APPROVER_B);
+    expect(c.selfApprovalSlackIds).toEqual([APPROVER_B]);
   });
 
   it("accepts the largest timeout-minutes a Node timer can hold", () => {
@@ -233,11 +233,12 @@ describe("loadConfig", () => {
     setInput("approvers", APPROVER_A);
     setInput("prevent-self-approval", "true");
     setInput("self-approval-slack-id", id);
-    process.env.GITHUB_ACTOR = "alice";
+    process.env.GITHUB_ACTOR = "bob";
+    process.env.GITHUB_TRIGGERING_ACTOR = "alice";
     let c: ReturnType<typeof loadConfig> | undefined;
     const out = captureStdout(() => { c = loadConfig(); });
     expect(c!.preventSelfApproval).toBe(true);
-    expect(c!.selfApprovalSlackId).toBe("");
+    expect(c!.selfApprovalSlackIds).toEqual([]);
     expect(out).toContain("::warning title=Self-approval not prevented::");
     expect(out).toMatch(/self-approval is NOT blocked: alice can approve this run/);
   });
@@ -254,5 +255,35 @@ describe("loadConfig", () => {
     setInput("prevent-self-approval", "true");
     setInput("self-approval-slack-id", "not-a-user");
     expect(() => loadConfig()).toThrow(/self-approval-slack-id/);
+  });
+
+  it("ignores whitespace around tokens and channel id, as pasted into secrets", () => {
+    setInput("approvers", APPROVER_A);
+    process.env.SLACK_BOT_TOKEN = "xoxb-test\n";
+    process.env.SLACK_APP_TOKEN = " xapp-test ";
+    process.env.SLACK_CHANNEL_ID = `${CHANNEL}\n`;
+    expect(loadConfig()).toMatchObject({
+      slackBotToken: "xoxb-test", slackAppToken: "xapp-test", channelId: CHANNEL,
+    });
+  });
+
+  it.each([
+    ['{"attachments":[{"text":"hi"}]}', true],
+    ['{"text":"hi"}', false],
+    ["{}", false],
+  ])("payload %s: warns that it is ignored = %s", (payload, warns) => {
+    setInput("approvers", APPROVER_A);
+    setInput("success-message-payload", payload);
+    const out = captureStdout(() => loadConfig());
+    expect(out.includes("Input success-message-payload is ignored")).toBe(warns);
+  });
+
+  it("bars every listed self-approver and counts them all out of the quorum", () => {
+    setInput("approvers", [APPROVER_A, APPROVER_B, APPROVER_C].join(","));
+    setInput("prevent-self-approval", "true");
+    setInput("self-approval-slack-id", `${APPROVER_A}, ${APPROVER_B}`);
+    expect(loadConfig().selfApprovalSlackIds).toEqual([APPROVER_A, APPROVER_B]);
+    setInput("minimum-approval-count", "2");
+    expect(() => loadConfig()).toThrow(/unreachable.*leaving 1 eligible/);
   });
 });

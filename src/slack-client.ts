@@ -40,11 +40,11 @@ export class SlackClient {
     const p = payload as { text?: unknown };
     const text = typeof p.text === "string" && p.text.length > 0
       ? p.text
-      : "Approval request";
+      : DEFAULT_FALLBACK_TEXT;
     const res = await this.web.chat.postMessage({
+      ...payload,
       channel: this.channel,
       text,
-      ...(payload as object),
     } as Parameters<WebClient["chat"]["postMessage"]>[0]);
     if (!res.ts) throw new Error("Slack chat.postMessage returned no ts");
     return res.ts;
